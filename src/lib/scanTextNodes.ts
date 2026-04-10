@@ -70,29 +70,42 @@ export async function scanTextNodes(
   nodes: readonly SceneNode[]
 ): Promise<TextNodeInfo[]> {
   const results: TextNodeInfo[] = [];
-
-  // Collect all text nodes (deduplicate by id)
   const seen = new Set<string>();
   const textNodes: TextNode[] = [];
+
   for (const node of nodes) {
     if (node.type === "TEXT" && !seen.has(node.id)) {
       seen.add(node.id);
       textNodes.push(node);
     } else if ("children" in node) {
-      const found = (node as ChildrenMixin).findAll(
-        (n) => n.type === "TEXT"
-      ) as TextNode[];
-      for (const f of found) {
-        if (!seen.has(f.id)) {
-          seen.add(f.id);
-          textNodes.push(f);
+      // Use findAllWithCriteria for faster traversal when available
+      try {
+        const found = (node as any).findAllWithCriteria
+          ? (node as any).findAllWithCriteria({ types: ["TEXT"] }) as TextNode[]
+          : (node as ChildrenMixin).findAll((n) => n.type === "TEXT") as TextNode[];
+        for (const f of found) {
+          if (!seen.has(f.id)) {
+            seen.add(f.id);
+            textNodes.push(f);
+          }
+        }
+      } catch {
+        const found = (node as ChildrenMixin).findAll(
+          (n) => n.type === "TEXT"
+        ) as TextNode[];
+        for (const f of found) {
+          if (!seen.has(f.id)) {
+            seen.add(f.id);
+            textNodes.push(f);
+          }
         }
       }
     }
   }
 
-  // Extract info from each
   for (const node of textNodes) {
+    if (node.characters.length === 0) continue;
+
     const properties = extractTextProperties(node);
     if (!properties) continue;
 

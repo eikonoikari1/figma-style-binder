@@ -13,26 +13,31 @@ import { cn } from "@/lib/utils";
 
 type BoundFilter = "all" | "bound" | "unbound";
 
+function fmtRadius(n: number): string {
+  if (Number.isInteger(n)) return `${n}`;
+  return n.toFixed(2).replace(/\.?0+$/, "");
+}
+
 // ── Corner visual ────────────────────────────────────────────────────────────
 
 function CornerVisual({
   radii,
   bindings,
-  size = 28,
+  size = 24,
 }: {
   radii: CornerRadiusGroup["radii"];
   bindings: CornerRadiusGroup["bindings"];
   size?: number;
 }) {
   const corners = [
-    { key: "tl", r: radii.tl, bound: !!bindings.tl, label: bindings.tl?.name, x: 0, y: 0 },
-    { key: "tr", r: radii.tr, bound: !!bindings.tr, label: bindings.tr?.name, x: 1, y: 0 },
-    { key: "bl", r: radii.bl, bound: !!bindings.bl, label: bindings.bl?.name, x: 0, y: 1 },
-    { key: "br", r: radii.br, bound: !!bindings.br, label: bindings.br?.name, x: 1, y: 1 },
+    { key: "tl", r: radii.tl, bound: !!bindings.tl, varName: bindings.tl?.name },
+    { key: "tr", r: radii.tr, bound: !!bindings.tr, varName: bindings.tr?.name },
+    { key: "bl", r: radii.bl, bound: !!bindings.bl, varName: bindings.bl?.name },
+    { key: "br", r: radii.br, bound: !!bindings.br, varName: bindings.br?.name },
   ];
 
   const maxR = Math.max(radii.tl, radii.tr, radii.bl, radii.br, 1);
-  const s = size - 2; // inner size
+  const s = size - 2;
   const scale = (s * 0.45) / maxR;
   const clamp = (r: number) => Math.min(r * scale, s / 2);
   const rtl = clamp(radii.tl);
@@ -40,7 +45,6 @@ function CornerVisual({
   const rbl = clamp(radii.bl);
   const rbr = clamp(radii.br);
 
-  // Build path with individual corner radii
   const d = [
     `M ${1 + rtl} 1`,
     `L ${1 + s - rtr} 1`,
@@ -55,24 +59,39 @@ function CornerVisual({
   ].join(" ");
 
   return (
-    <div className="flex items-center gap-1.5">
-      {/* Mini preview */}
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0">
-        <path d={d} fill="none" stroke="currentColor" strokeWidth={1} className="text-muted-foreground" />
+    <div className="flex items-center gap-2">
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        className="shrink-0"
+      >
+        <path
+          d={d}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1}
+          className="text-muted-foreground"
+        />
       </svg>
-      {/* Corner values */}
-      <div className="grid grid-cols-2 gap-x-2 gap-y-0 text-[9px]">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-0">
         {corners.map((c) => (
           <span
             key={c.key}
             className={cn(
-              "tabular-nums",
+              "text-[9px] tabular-nums leading-tight",
               c.bound ? "text-emerald-600" : "text-muted-foreground"
             )}
-            title={c.bound ? c.label : undefined}
+            title={c.bound ? c.varName : undefined}
           >
-            <span className="text-[8px] opacity-50">{c.key}</span>{" "}
-            {c.bound ? c.label : `${c.r}px`}
+            <span className="inline-block w-3 opacity-40 font-mono">{c.key}</span>
+            {c.bound ? (
+              <span className="truncate max-w-[60px] inline-block align-bottom">
+                {c.varName}
+              </span>
+            ) : (
+              `${fmtRadius(c.r)}px`
+            )}
           </span>
         ))}
       </div>
@@ -93,97 +112,78 @@ function CornerBindConfigurator({
 }) {
   const modes: { value: CornerBindMode; label: string }[] = [
     { value: "all", label: "All" },
-    { value: "axis", label: "LR/TB" },
+    { value: "axis", label: "T/B" },
     { value: "individual", label: "Each" },
   ];
 
   const varSelector = (
-    field: string,
     value: string | undefined,
-    onSet: (v: string) => void
+    onSet: (v: string) => void,
+    labelText?: string
   ) => (
-    <Select
-      value={value || ""}
-      onValueChange={onSet}
-      placeholder="Variable..."
-    >
-      {collections.map((col) => (
-        <SelectGroup key={col.id} label={col.name}>
-          {col.variables.map((v) => (
-            <SelectItem key={v.id} value={v.id}>
-              {v.name}
-            </SelectItem>
+    <div className="flex items-center gap-1.5">
+      {labelText && (
+        <span className="text-[9px] text-muted-foreground w-7 shrink-0 text-right">
+          {labelText}
+        </span>
+      )}
+      <div className="flex-1">
+        <Select value={value || ""} onValueChange={onSet} placeholder="Variable...">
+          {collections.map((col) => (
+            <SelectGroup key={col.id} label={col.name}>
+              {col.variables.map((v) => (
+                <SelectItem key={v.id} value={v.id} label={v.name}>
+                  {v.name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
           ))}
-        </SelectGroup>
-      ))}
-    </Select>
+        </Select>
+      </div>
+    </div>
   );
 
   return (
     <div className="flex flex-col gap-1.5">
       {/* Mode toggle */}
-      <div className="flex items-center gap-1">
-        <span className="text-[9px] text-muted-foreground">Corners:</span>
-        {modes.map((m) => (
-          <button
-            key={m.value}
-            onClick={() => onChange({ ...config, mode: m.value })}
-            className={cn(
-              "px-1.5 py-0.5 text-[9px] rounded-sm cursor-pointer transition-colors",
-              config.mode === m.value
-                ? "bg-foreground text-background"
-                : "text-muted-foreground hover:bg-accent"
-            )}
-          >
-            {m.label}
-          </button>
-        ))}
+      <div className="flex items-center gap-1.5">
+        <span className="text-[9px] text-muted-foreground w-10 shrink-0">Corners</span>
+        <div className="flex gap-0.5">
+          {modes.map((m) => (
+            <button
+              key={m.value}
+              onClick={() => onChange({ ...config, mode: m.value })}
+              className={cn(
+                "px-1.5 py-0.5 text-[9px] rounded-sm cursor-pointer transition-colors",
+                config.mode === m.value
+                  ? "bg-foreground text-background"
+                  : "text-muted-foreground hover:bg-accent"
+              )}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Selectors based on mode */}
       {config.mode === "all" && (
-        <div>{varSelector("all", config.all, (v) => onChange({ ...config, all: v }))}</div>
+        varSelector(config.all, (v) => onChange({ ...config, all: v }))
       )}
 
       {config.mode === "axis" && (
         <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-1">
-            <span className="text-[9px] text-muted-foreground w-10">Top</span>
-            {varSelector("tb", config.tb, (v) => onChange({ ...config, tb: v }))}
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-[9px] text-muted-foreground w-10">Bottom</span>
-            {varSelector("lr", config.lr, (v) => onChange({ ...config, lr: v }))}
-          </div>
+          {varSelector(config.tb, (v) => onChange({ ...config, tb: v }), "Top")}
+          {varSelector(config.lr, (v) => onChange({ ...config, lr: v }), "Bottom")}
         </div>
       )}
 
       {config.mode === "individual" && (
-        <div className="grid grid-cols-2 gap-1">
-          <div className="flex items-center gap-1">
-            <span className="text-[9px] text-muted-foreground w-4">TL</span>
-            <div className="flex-1">
-              {varSelector("tl", config.tl, (v) => onChange({ ...config, tl: v }))}
-            </div>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-[9px] text-muted-foreground w-4">TR</span>
-            <div className="flex-1">
-              {varSelector("tr", config.tr, (v) => onChange({ ...config, tr: v }))}
-            </div>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-[9px] text-muted-foreground w-4">BL</span>
-            <div className="flex-1">
-              {varSelector("bl", config.bl, (v) => onChange({ ...config, bl: v }))}
-            </div>
-          </div>
-          <div className="flex items-center gap-1">
-            <span className="text-[9px] text-muted-foreground w-4">BR</span>
-            <div className="flex-1">
-              {varSelector("br", config.br, (v) => onChange({ ...config, br: v }))}
-            </div>
-          </div>
+        <div className="flex flex-col gap-1">
+          {varSelector(config.tl, (v) => onChange({ ...config, tl: v }), "TL")}
+          {varSelector(config.tr, (v) => onChange({ ...config, tr: v }), "TR")}
+          {varSelector(config.bl, (v) => onChange({ ...config, bl: v }), "BL")}
+          {varSelector(config.br, (v) => onChange({ ...config, br: v }), "BR")}
         </div>
       )}
     </div>
@@ -225,7 +225,7 @@ export function RadiusTab({
     return (
       <div className="flex items-center justify-center h-full p-4">
         <motion.div
-          className="w-4 h-4 rounded-full bg-foreground/20"
+          className="w-3 h-3 rounded-full bg-foreground/20"
           animate={{ scale: [1, 1.3, 1], opacity: [0.3, 0.7, 0.3] }}
           transition={{ duration: 1, repeat: Infinity }}
         />
@@ -235,37 +235,14 @@ export function RadiusTab({
 
   if (empty || groups.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center h-full p-4 text-muted-foreground">
+      <div className="flex flex-col items-center justify-center h-full p-6 text-muted-foreground">
         <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
           className="text-center"
         >
-          {groups.length === 0 ? (
-            <p className="text-[11px]">No frames with corner radius found</p>
-          ) : (
-            <>
-              <motion.svg
-                width="24"
-                height="24"
-                viewBox="0 0 24 24"
-                fill="none"
-                className="mx-auto mb-2 text-emerald-500"
-              >
-                <motion.path
-                  d="M5 13l4 4L19 7"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  initial={{ pathLength: 0 }}
-                  animate={{ pathLength: 1 }}
-                  transition={{ duration: 0.4, delay: 0.1 }}
-                />
-              </motion.svg>
-              <p className="text-[11px]">All corners are bound to variables</p>
-            </>
-          )}
+          <p className="text-[11px]">No frames with corner radius found</p>
+          <p className="text-[10px] mt-1 opacity-60">Select elements or switch pages</p>
         </motion.div>
       </div>
     );
@@ -274,8 +251,8 @@ export function RadiusTab({
   return (
     <div className="flex flex-col h-full">
       {/* Filter bar */}
-      <div className="flex items-center gap-1.5 p-2 border-b border-border">
-        <span className="text-[10px] text-muted-foreground shrink-0">Show:</span>
+      <div className="flex items-center gap-1.5 px-2 py-2 border-b border-border">
+        <span className="text-[10px] text-muted-foreground w-10 shrink-0">Filter</span>
         <div className="flex gap-0.5">
           {(["all", "bound", "unbound"] as BoundFilter[]).map((f) => (
             <button
@@ -371,14 +348,14 @@ function RadiusGroupRow({
       {/* Header */}
       <button
         onClick={onToggle}
-        className="flex items-center gap-1.5 w-full px-2 py-1.5 text-left hover:bg-accent/50 transition-colors cursor-pointer"
+        className="flex items-center gap-1.5 w-full px-2 py-1.5 text-left hover:bg-accent/40 transition-colors cursor-pointer"
       >
         <svg
           width="8"
           height="8"
           viewBox="0 0 8 8"
           className={cn(
-            "shrink-0 transition-transform duration-100",
+            "shrink-0 text-muted-foreground transition-transform duration-100",
             expanded && "rotate-90"
           )}
         >
@@ -387,15 +364,19 @@ function RadiusGroupRow({
         <div className="flex-1 min-w-0">
           <CornerVisual radii={group.radii} bindings={group.bindings} />
         </div>
-        <Badge variant="count">{group.count}</Badge>
-        {group.unboundCount > 0 && (
-          <Badge variant="unbound">
-            {group.unboundCount === group.count ? "unbound" : `${group.unboundCount} unbound`}
-          </Badge>
-        )}
-        {group.boundCount > 0 && group.unboundCount === 0 && (
-          <Badge variant="bound">bound</Badge>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          <Badge variant="count">{group.count}</Badge>
+          {group.unboundCount > 0 && (
+            <Badge variant="unbound">
+              {group.unboundCount === group.count
+                ? "unbound"
+                : `${group.unboundCount}`}
+            </Badge>
+          )}
+          {group.boundCount > 0 && group.unboundCount === 0 && (
+            <Badge variant="bound">bound</Badge>
+          )}
+        </div>
       </button>
 
       {/* Expanded panel */}
@@ -408,7 +389,7 @@ function RadiusGroupRow({
             transition={{ duration: 0.15 }}
             className="overflow-hidden"
           >
-            <div className="px-2 pb-2 flex flex-col gap-1.5">
+            <div className="px-2 pb-2 pt-0.5 flex flex-col gap-2">
               <CornerBindConfigurator
                 config={bindConfig}
                 onChange={setBindConfig}
@@ -422,7 +403,7 @@ function RadiusGroupRow({
                   disabled={!hasVar}
                   onClick={() => onBindVariable(group.nodeIds, bindConfig)}
                 >
-                  Bind
+                  Bind variable
                 </Button>
                 <Button
                   size="xs"

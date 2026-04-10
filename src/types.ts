@@ -27,14 +27,16 @@ export interface TextGroup {
   unboundCount: number;
 }
 
-export type TextGroupBy =
-  | "all"
+export type TextGroupByField =
   | "fontFamily"
   | "fontStyle"
   | "fontSize"
   | "lineHeight"
   | "letterSpacing"
   | "textAlign";
+
+// Array of fields to group by (empty = group by all)
+export type TextGroupBy = TextGroupByField[];
 
 // ── Corner radius types ──────────────────────────────────────────────────────
 
@@ -71,9 +73,9 @@ export interface CornerRadiusGroup {
   radii: CornerRadii;
   nodeIds: string[];
   count: number;
-  boundCount: number; // nodes where ALL corners are bound
+  boundCount: number;
   unboundCount: number;
-  bindings: CornerBindings; // representative bindings from first node
+  bindings: CornerBindings;
 }
 
 // ── Variable / Style list types ──────────────────────────────────────────────
@@ -105,9 +107,6 @@ export type CornerBindMode = "all" | "axis" | "individual";
 
 export interface CornerBindConfig {
   mode: CornerBindMode;
-  // In "all" mode, just variableId applies to all 4
-  // In "axis" mode, lrVariableId for left+right, tbVariableId for top+bottom
-  // In "individual" mode, each corner has its own
   all?: string;
   lr?: string;
   tb?: string;

@@ -16,7 +16,7 @@ import { groupCornerRadius } from "./lib/groupCornerRadius";
 figma.showUI(__html__, { width: 320, height: 480, themeColors: true });
 figma.skipInvisibleInstanceChildren = true;
 
-let currentGroupBy: TextGroupBy = "all";
+let currentGroupBy: TextGroupBy = []; // empty = all fields
 let debounceTimer: number | null = null;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -42,7 +42,6 @@ async function runScan() {
 
   post({ type: "SCANNING" });
 
-  // Run both scans in parallel
   const [textInfos, radiusInfos] = await Promise.all([
     scanTextNodes(targets),
     scanCornerRadius(targets),
@@ -57,7 +56,7 @@ async function runScan() {
 
 function debouncedScan() {
   if (debounceTimer !== null) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => runScan(), 300) as unknown as number;
+  debounceTimer = setTimeout(() => runScan(), 150) as unknown as number;
 }
 
 // ── Text styles fetching ─────────────────────────────────────────────────────
@@ -76,31 +75,33 @@ function formatLetterSpacing(ls: LetterSpacing): string {
 async function fetchTextStyles() {
   const styles: TextStyleInfo[] = [];
 
-  // Local styles
-  const localStyles = await figma.getLocalTextStylesAsync();
-  for (const s of localStyles) {
-    styles.push({
-      id: s.id,
-      name: s.name,
-      source: "local",
-      properties: {
-        fontFamily: s.fontName.family,
-        fontStyle: s.fontName.style,
-        fontSize: s.fontSize,
-        lineHeight: formatLineHeight(s.lineHeight),
-        letterSpacing: formatLetterSpacing(s.letterSpacing),
-        textAlign: "LEFT", // styles don't carry alignment
-      },
-    });
+  try {
+    const localStyles = await figma.getLocalTextStylesAsync();
+    for (const s of localStyles) {
+      styles.push({
+        id: s.id,
+        name: s.name,
+        source: "local",
+        properties: {
+          fontFamily: s.fontName.family,
+          fontStyle: s.fontName.style,
+          fontSize: s.fontSize,
+          lineHeight: formatLineHeight(s.lineHeight),
+          letterSpacing: formatLetterSpacing(s.letterSpacing),
+          textAlign: "LEFT",
+        },
+      });
+    }
+  } catch (e) {
+    console.error("Failed to fetch local text styles:", e);
   }
 
-  // Library styles - try to get them if available
   try {
     const libStyles =
       await figma.teamLibrary.getAvailableLibraryTextStylesAsync();
     for (const ls of libStyles) {
       styles.push({
-        id: ls.key, // library styles use key
+        id: ls.key,
         name: ls.name,
         source: "library",
         properties: {
@@ -113,8 +114,9 @@ async function fetchTextStyles() {
         },
       });
     }
-  } catch {
+  } catch (e) {
     // teamLibrary may not be available in all contexts
+    console.log("Library styles not available:", e);
   }
 
   post({ type: "TEXT_STYLES_LIST", styles });
@@ -125,43 +127,54 @@ async function fetchTextStyles() {
 async function fetchVariables() {
   const collections: VariableCollectionInfo[] = [];
 
-  // Local collections
-  const localCollections =
-    await figma.variables.getLocalVariableCollectionsAsync();
-  for (const col of localCollections) {
-    const variables: VariableListItem[] = [];
-    for (const varId of col.variableIds) {
-      const v = await figma.variables.getVariableByIdAsync(varId);
-      if (v && v.resolvedType === "FLOAT") {
-        variables.push({
+  try {
+    // Get all local FLOAT variables directly (faster)
+    const allFloatVars = await figma.variables.getLocalVariablesAsync("FLOAT");
+    const localCollections = await figma.variables.getLocalVariableCollectionsAsync();
+
+    // Group variables by collection
+    const colMap = new Map<string, { name: string; variables: VariableListItem[] }>();
+    for (const col of localCollections) {
+      colMap.set(col.id, { name: col.name, variables: [] });
+    }
+
+    for (const v of allFloatVars) {
+      const col = colMap.get(v.variableCollectionId);
+      if (col) {
+        col.variables.push({
           id: v.id,
           name: v.name,
-          collectionId: col.id,
+          collectionId: v.variableCollectionId,
           collectionName: col.name,
         });
       }
     }
-    if (variables.length > 0) {
-      collections.push({
-        id: col.id,
-        name: col.name,
-        source: "local",
-        variables,
-      });
+
+    for (const [id, col] of colMap) {
+      if (col.variables.length > 0) {
+        collections.push({
+          id,
+          name: col.name,
+          source: "local",
+          variables: col.variables,
+        });
+      }
     }
+  } catch (e) {
+    console.error("Failed to fetch local variables:", e);
   }
 
-  // Library variable collections
   try {
     const libCollections =
       await figma.teamLibrary.getAvailableLibraryVariableCollectionsAsync();
     for (const lc of libCollections) {
-      const libVars = await figma.teamLibrary.getVariablesInLibraryCollectionAsync(lc.key);
+      const libVars =
+        await figma.teamLibrary.getVariablesInLibraryCollectionAsync(lc.key);
       const variables: VariableListItem[] = [];
       for (const lv of libVars) {
         if (lv.resolvedType === "FLOAT") {
           variables.push({
-            id: lv.key, // library vars use key, need import later
+            id: lv.key,
             name: lv.name,
             collectionId: lc.key,
             collectionName: lc.name,
@@ -177,8 +190,8 @@ async function fetchVariables() {
         });
       }
     }
-  } catch {
-    // teamLibrary may not be available
+  } catch (e) {
+    console.log("Library variables not available:", e);
   }
 
   post({ type: "VARIABLES_LIST", collections });
@@ -189,10 +202,9 @@ async function fetchVariables() {
 async function bindTextStyle(nodeIds: string[], styleId: string) {
   let count = 0;
 
-  // Check if this is a library style (key-based)
   let resolvedStyleId = styleId;
+  // Library styles use key format (no colon), local styles have colon-separated IDs
   if (!styleId.includes(":")) {
-    // It's a library key, import it
     try {
       const imported = await figma.importStyleByKeyAsync(styleId);
       resolvedStyleId = imported.id;
@@ -207,7 +219,6 @@ async function bindTextStyle(nodeIds: string[], styleId: string) {
     if (!node || node.type !== "TEXT") continue;
     const textNode = node as TextNode;
 
-    // Load all fonts used in this text node
     try {
       const fontName = textNode.fontName;
       if (fontName === figma.mixed) {
@@ -220,7 +231,6 @@ async function bindTextStyle(nodeIds: string[], styleId: string) {
         await figma.loadFontAsync(fontName);
       }
 
-      // Also load the target style's font
       const style = await figma.getStyleByIdAsync(resolvedStyleId);
       if (style && style.type === "TEXT") {
         await figma.loadFontAsync((style as TextStyle).fontName);
@@ -229,12 +239,12 @@ async function bindTextStyle(nodeIds: string[], styleId: string) {
       await textNode.setTextStyleIdAsync(resolvedStyleId);
       count++;
     } catch (e) {
-      // Skip nodes that fail
+      console.error("Failed to bind text style to node:", id, e);
     }
   }
 
   post({ type: "BIND_COMPLETE", tab: "text", count });
-  runScan(); // Rescan to update UI
+  runScan();
 }
 
 // ── Bind corner radius ───────────────────────────────────────────────────────
@@ -242,13 +252,11 @@ async function bindTextStyle(nodeIds: string[], styleId: string) {
 async function resolveVariableForBinding(
   varIdOrKey: string
 ): Promise<Variable | null> {
-  // Try as local variable ID first
   try {
     const v = await figma.variables.getVariableByIdAsync(varIdOrKey);
     if (v) return v;
   } catch {}
 
-  // Try as library key
   try {
     const imported = await figma.variables.importVariableByKeyAsync(varIdOrKey);
     return imported;
@@ -267,7 +275,6 @@ function resolveCornerBindings(config: CornerBindConfig): {
     return { tl: config.all, tr: config.all, bl: config.all, br: config.all };
   }
   if (config.mode === "axis") {
-    // tb = top pair (TL + TR), lr = bottom pair (BL + BR)
     return {
       tl: config.tb,
       tr: config.tb,
@@ -275,7 +282,6 @@ function resolveCornerBindings(config: CornerBindConfig): {
       br: config.lr,
     };
   }
-  // individual
   return {
     tl: config.tl,
     tr: config.tr,
@@ -291,7 +297,6 @@ async function bindCornerRadius(
   const corners = resolveCornerBindings(config);
   let count = 0;
 
-  // Pre-resolve variables
   const varCache = new Map<string, Variable | null>();
   for (const vId of [corners.tl, corners.tr, corners.bl, corners.br]) {
     if (vId && !varCache.has(vId)) {
@@ -323,8 +328,8 @@ async function bindCornerRadius(
         }
       }
       count++;
-    } catch {
-      // Skip nodes that fail
+    } catch (e) {
+      console.error("Failed to bind corner radius to node:", id, e);
     }
   }
 
@@ -337,7 +342,9 @@ async function bindCornerRadius(
 figma.ui.onmessage = async (msg: UIToMain) => {
   switch (msg.type) {
     case "READY":
-      await Promise.all([runScan(), fetchTextStyles(), fetchVariables()]);
+      // Fetch styles and variables first, then scan
+      await Promise.all([fetchTextStyles(), fetchVariables()]);
+      await runScan();
       break;
 
     case "SCAN":

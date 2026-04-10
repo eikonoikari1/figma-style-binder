@@ -1,27 +1,39 @@
-import type { TextNodeInfo, TextGroup, TextGroupBy, TextProperties } from "../types";
+import type { TextNodeInfo, TextGroup, TextGroupBy, TextGroupByField, TextProperties } from "../types";
+
+const ALL_FIELDS: TextGroupByField[] = [
+  "fontFamily",
+  "fontStyle",
+  "fontSize",
+  "lineHeight",
+  "letterSpacing",
+  "textAlign",
+];
 
 function getGroupKey(
   props: TextProperties,
-  groupBy: TextGroupBy
+  fields: TextGroupByField[]
 ): string {
-  if (groupBy === "all") {
-    return `${props.fontFamily}|${props.fontStyle}|${props.fontSize}|${props.lineHeight}|${props.letterSpacing}|${props.textAlign}`;
-  }
-  return String(props[groupBy]);
+  return fields.map((f) => String(props[f])).join("|");
 }
 
 function getGroupProperties(
   props: TextProperties,
-  groupBy: TextGroupBy
+  fields: TextGroupByField[]
 ): Partial<TextProperties> {
-  if (groupBy === "all") return { ...props };
-  return { [groupBy]: props[groupBy] };
+  const result: Partial<TextProperties> = {};
+  for (const f of fields) {
+    (result as any)[f] = props[f];
+  }
+  return result;
 }
 
 export function groupTextNodes(
   nodes: TextNodeInfo[],
   groupBy: TextGroupBy
 ): TextGroup[] {
+  // Empty array = group by all fields
+  const fields = groupBy.length === 0 ? ALL_FIELDS : groupBy;
+
   const map = new Map<
     string,
     {
@@ -33,11 +45,11 @@ export function groupTextNodes(
   >();
 
   for (const node of nodes) {
-    const key = getGroupKey(node.properties, groupBy);
+    const key = getGroupKey(node.properties, fields);
     let group = map.get(key);
     if (!group) {
       group = {
-        properties: getGroupProperties(node.properties, groupBy),
+        properties: getGroupProperties(node.properties, fields),
         nodeIds: [],
         boundCount: 0,
         unboundCount: 0,

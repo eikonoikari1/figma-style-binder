@@ -17,6 +17,10 @@ function hasCornerRadius(node: SceneNode): node is NodeWithCorners {
   );
 }
 
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 async function resolveVariable(
   alias: { id: string } | undefined
 ): Promise<VariableInfo | undefined> {
@@ -42,12 +46,19 @@ export async function scanCornerRadius(
   nodes: readonly SceneNode[]
 ): Promise<CornerRadiusNodeInfo[]> {
   const results: CornerRadiusNodeInfo[] = [];
-
-  // Collect all nodes with corner radius (deduplicate by id)
   const seen = new Set<string>();
   const cornerNodes: NodeWithCorners[] = [];
+
   for (const node of nodes) {
     if (hasCornerRadius(node) && !seen.has(node.id)) {
+      // Skip nodes with all-zero radius
+      if (
+        node.topLeftRadius === 0 &&
+        node.topRightRadius === 0 &&
+        node.bottomLeftRadius === 0 &&
+        node.bottomRightRadius === 0
+      )
+        continue;
       seen.add(node.id);
       cornerNodes.push(node);
     }
@@ -57,6 +68,13 @@ export async function scanCornerRadius(
       ) as NodeWithCorners[];
       for (const f of found) {
         if (!seen.has(f.id)) {
+          if (
+            f.topLeftRadius === 0 &&
+            f.topRightRadius === 0 &&
+            f.bottomLeftRadius === 0 &&
+            f.bottomRightRadius === 0
+          )
+            continue;
           seen.add(f.id);
           cornerNodes.push(f);
         }
@@ -87,10 +105,10 @@ export async function scanCornerRadius(
       id: node.id,
       name: node.name,
       radii: {
-        tl: node.topLeftRadius,
-        tr: node.topRightRadius,
-        bl: node.bottomLeftRadius,
-        br: node.bottomRightRadius,
+        tl: round2(node.topLeftRadius),
+        tr: round2(node.topRightRadius),
+        bl: round2(node.bottomLeftRadius),
+        br: round2(node.bottomRightRadius),
       },
       bindings,
     });

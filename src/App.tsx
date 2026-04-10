@@ -8,6 +8,7 @@ import type {
   TextStyleInfo,
   CornerRadiusGroup,
   VariableCollectionInfo,
+  CornerBindConfig,
 } from "./types";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./components/ui/tabs";
 import { TextTab } from "./components/TextTab";
@@ -26,7 +27,7 @@ export function App() {
   const [variableCollections, setVariableCollections] = useState<
     VariableCollectionInfo[]
   >([]);
-  const [groupBy, setGroupBy] = useState<TextGroupBy>("all");
+  const [groupBy, setGroupBy] = useState<TextGroupBy>([]); // empty = all
   const [bindResult, setBindResult] = useState<{
     tab: "text" | "radius";
     count: number;
@@ -63,12 +64,12 @@ export function App() {
           setTimeout(() => setBindResult(null), 2000);
           break;
         case "BIND_ERROR":
-          // Could show an error toast
           break;
         case "NOTHING_TO_SCAN":
           setScanning(false);
           setEmpty(true);
           setTextGroups([]);
+          setTextInfos([]);
           setRadiusGroups([]);
           break;
       }
@@ -92,7 +93,7 @@ export function App() {
   );
 
   const handleBindCornerRadius = useCallback(
-    (nodeIds: string[], config: any) => {
+    (nodeIds: string[], config: CornerBindConfig) => {
       sendToMain({ type: "BIND_CORNER_RADIUS", nodeIds, config });
     },
     []
