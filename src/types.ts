@@ -4,8 +4,8 @@ export interface TextProperties {
   fontFamily: string;
   fontStyle: string;
   fontSize: number;
-  lineHeight: string; // e.g. "Auto", "24px", "150%"
-  letterSpacing: string; // e.g. "0%", "-2%", "0.5px"
+  lineHeight: string;
+  letterSpacing: string;
   textAlign: string;
 }
 
@@ -13,7 +13,7 @@ export interface TextNodeInfo {
   id: string;
   name: string;
   properties: TextProperties;
-  textStyleId: string | null; // null if unbound or mixed
+  textStyleId: string | null;
   textStyleName: string | null;
   isBound: boolean;
 }
@@ -35,7 +35,6 @@ export type TextGroupByField =
   | "letterSpacing"
   | "textAlign";
 
-// Array of fields to group by (empty = group by all)
 export type TextGroupBy = TextGroupByField[];
 
 // ── Corner radius types ──────────────────────────────────────────────────────
@@ -119,8 +118,9 @@ export interface CornerBindConfig {
 // ── Messages ─────────────────────────────────────────────────────────────────
 
 export type MainToUI =
-  | { type: "TEXT_SCAN_RESULT"; groups: TextGroup[]; nodeInfos: TextNodeInfo[] }
-  | { type: "RADIUS_SCAN_RESULT"; groups: CornerRadiusGroup[] }
+  // Raw scan data — UI does grouping
+  | { type: "TEXT_SCAN_RESULT"; nodeInfos: TextNodeInfo[] }
+  | { type: "RADIUS_SCAN_RESULT"; nodeInfos: CornerRadiusNodeInfo[] }
   | { type: "TEXT_STYLES_LIST"; styles: TextStyleInfo[] }
   | { type: "VARIABLES_LIST"; collections: VariableCollectionInfo[] }
   | { type: "SCANNING" }
@@ -130,8 +130,6 @@ export type MainToUI =
 
 export type UIToMain =
   | { type: "READY" }
-  | { type: "SCAN"; groupBy: TextGroupBy }
-  | { type: "SET_TEXT_GROUP_BY"; groupBy: TextGroupBy }
   | { type: "BIND_TEXT_STYLE"; nodeIds: string[]; styleId: string }
   | { type: "BIND_CORNER_RADIUS"; nodeIds: string[]; config: CornerBindConfig }
   | { type: "SELECT_NODES"; nodeIds: string[] }

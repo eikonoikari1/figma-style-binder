@@ -3,11 +3,14 @@ import {
   useState,
   useRef,
   useEffect,
+  useLayoutEffect,
+  useCallback,
   createContext,
   useContext,
   type ReactNode,
   type HTMLAttributes,
 } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 
@@ -44,17 +47,76 @@ function Select({
 }: SelectProps) {
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState<string>("");
-  const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 0,
+    width: 0,
+  });
 
+  // Measure trigger position for portal placement
+  const updatePosition = useCallback(() => {
+    if (!triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    setPos({
+      top: rect.bottom + 4,
+      left: rect.left,
+      width: rect.width,
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (open) updatePosition();
+  }, [open, updatePosition]);
+
+  // Close on outside click
   useEffect(() => {
+    if (!open) return;
     const handleClick = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      const target = e.target as Node;
+      if (
+        triggerRef.current?.contains(target) ||
+        dropdownRef.current?.contains(target)
+      )
+        return;
+      setOpen(false);
     };
     document.addEventListener("mousedown", handleClick);
     return () => document.removeEventListener("mousedown", handleClick);
-  }, []);
+  }, [open]);
+
+  // Close on scroll (parent might shift)
+  useEffect(() => {
+    if (!open) return;
+    const handleScroll = () => setOpen(false);
+    // Capture phase to catch scrolls on any ancestor
+    document.addEventListener("scroll", handleScroll, true);
+    return () => document.removeEventListener("scroll", handleScroll, true);
+  }, [open]);
+
+  const dropdown = open
+    ? createPortal(
+        <motion.div
+          ref={dropdownRef}
+          initial={{ opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ duration: 0.1 }}
+          style={{
+            position: "fixed",
+            top: pos.top,
+            left: pos.left,
+            width: pos.width,
+            zIndex: 9999,
+          }}
+          className="py-1 rounded-md border border-border bg-background shadow-lg max-h-56 overflow-y-auto"
+        >
+          {children}
+        </motion.div>,
+        document.body
+      )
+    : null;
 
   return (
     <SelectContext.Provider
@@ -67,8 +129,9 @@ function Select({
         },
       }}
     >
-      <div ref={ref} className={cn("relative", className)}>
+      <div className={cn("relative", className)}>
         <button
+          ref={triggerRef}
           type="button"
           disabled={disabled}
           onClick={() => setOpen(!open)}
@@ -100,23 +163,7 @@ function Select({
             />
           </svg>
         </button>
-        <AnimatePresence>
-          {open && (
-            <motion.div
-              initial={{ opacity: 0, y: -4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.1 }}
-              className={cn(
-                "absolute z-50 w-full mt-1 py-1 rounded-md",
-                "border border-border bg-background shadow-md",
-                "max-h-48 overflow-y-auto"
-              )}
-            >
-              {children}
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <AnimatePresence>{dropdown}</AnimatePresence>
       </div>
     </SelectContext.Provider>
   );
@@ -148,7 +195,7 @@ function SelectGroup({
 
 interface SelectItemProps extends HTMLAttributes<HTMLDivElement> {
   value: string;
-  label?: string; // explicit label, falls back to children string or value
+  label?: string;
 }
 
 const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
@@ -156,7 +203,6 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
     const ctx = useContext(SelectContext);
     const isSelected = ctx.value === value;
 
-    // Resolve display label: explicit label > string children > value
     const displayLabel =
       label ?? (typeof children === "string" ? children : value);
 

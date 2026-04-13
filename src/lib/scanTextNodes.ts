@@ -20,30 +20,12 @@ function extractTextProperties(node: TextNode): TextProperties | null {
   const letterSpacing = node.letterSpacing;
   const textAlign = node.textAlignHorizontal;
 
-  // If any property is mixed, use first character's values
-  const size =
-    fontSize === figma.mixed
-      ? node.getRangeFontSize(0, 1)
-      : fontSize;
-  const font =
-    fontName === figma.mixed
-      ? node.getRangeFontName(0, 1)
-      : fontName;
-  const lh =
-    lineHeight === figma.mixed
-      ? node.getRangeLineHeight(0, 1)
-      : lineHeight;
-  const ls =
-    letterSpacing === figma.mixed
-      ? node.getRangeLetterSpacing(0, 1)
-      : letterSpacing;
+  const size = fontSize === figma.mixed ? node.getRangeFontSize(0, 1) : fontSize;
+  const font = fontName === figma.mixed ? node.getRangeFontName(0, 1) : fontName;
+  const lh = lineHeight === figma.mixed ? node.getRangeLineHeight(0, 1) : lineHeight;
+  const ls = letterSpacing === figma.mixed ? node.getRangeLetterSpacing(0, 1) : letterSpacing;
 
-  if (
-    typeof size !== "number" ||
-    !font ||
-    typeof font === "symbol"
-  )
-    return null;
+  if (typeof size !== "number" || !font || typeof font === "symbol") return null;
 
   return {
     fontFamily: (font as FontName).family,
@@ -55,21 +37,37 @@ function extractTextProperties(node: TextNode): TextProperties | null {
   };
 }
 
-async function getTextStyleName(
-  styleId: string
-): Promise<string | null> {
-  try {
-    const style = await figma.getStyleByIdAsync(styleId);
-    return style?.name ?? null;
-  } catch {
-    return null;
-  }
+/**
+ * Extract info from a single text node. Sync — no style name resolution.
+ * Used for incremental updates from nodechange events.
+ */
+export function extractTextNodeInfo(node: TextNode): TextNodeInfo | null {
+  if (node.characters.length === 0) return null;
+  const properties = extractTextProperties(node);
+  if (!properties) return null;
+
+  const rawStyleId = node.textStyleId;
+  const isMixed = rawStyleId === figma.mixed;
+  const isBound = !isMixed && typeof rawStyleId === "string" && rawStyleId !== "";
+  const styleId = isBound ? (rawStyleId as string) : null;
+
+  return {
+    id: node.id,
+    name: node.name,
+    properties,
+    textStyleId: styleId,
+    textStyleName: null, // resolved lazily or in bulk
+    isBound,
+  };
 }
 
+/**
+ * Bulk scan — collects all text nodes and batch-resolves style names.
+ * Used for initial page index build.
+ */
 export async function scanTextNodes(
   nodes: readonly SceneNode[]
 ): Promise<TextNodeInfo[]> {
-  const results: TextNodeInfo[] = [];
   const seen = new Set<string>();
   const textNodes: TextNode[] = [];
 
@@ -78,11 +76,10 @@ export async function scanTextNodes(
       seen.add(node.id);
       textNodes.push(node);
     } else if ("children" in node) {
-      // Use findAllWithCriteria for faster traversal when available
       try {
         const found = (node as any).findAllWithCriteria
-          ? (node as any).findAllWithCriteria({ types: ["TEXT"] }) as TextNode[]
-          : (node as ChildrenMixin).findAll((n) => n.type === "TEXT") as TextNode[];
+          ? ((node as any).findAllWithCriteria({ types: ["TEXT"] }) as TextNode[])
+          : ((node as ChildrenMixin).findAll((n) => n.type === "TEXT") as TextNode[]);
         for (const f of found) {
           if (!seen.has(f.id)) {
             seen.add(f.id);
@@ -90,9 +87,7 @@ export async function scanTextNodes(
           }
         }
       } catch {
-        const found = (node as ChildrenMixin).findAll(
-          (n) => n.type === "TEXT"
-        ) as TextNode[];
+        const found = (node as ChildrenMixin).findAll((n) => n.type === "TEXT") as TextNode[];
         for (const f of found) {
           if (!seen.has(f.id)) {
             seen.add(f.id);
@@ -103,27 +98,35 @@ export async function scanTextNodes(
     }
   }
 
+  // Extract all node infos (sync)
+  const infos: TextNodeInfo[] = [];
+  const uniqueStyleIds = new Set<string>();
+
   for (const node of textNodes) {
-    if (node.characters.length === 0) continue;
-
-    const properties = extractTextProperties(node);
-    if (!properties) continue;
-
-    const rawStyleId = node.textStyleId;
-    const isMixed = rawStyleId === figma.mixed;
-    const isBound = !isMixed && typeof rawStyleId === "string" && rawStyleId !== "";
-    const styleId = isBound ? (rawStyleId as string) : null;
-    const styleName = styleId ? await getTextStyleName(styleId) : null;
-
-    results.push({
-      id: node.id,
-      name: node.name,
-      properties,
-      textStyleId: styleId,
-      textStyleName: styleName,
-      isBound,
-    });
+    const info = extractTextNodeInfo(node);
+    if (info) {
+      if (info.textStyleId) uniqueStyleIds.add(info.textStyleId);
+      infos.push(info);
+    }
   }
 
-  return results;
+  // Batch resolve unique style names
+  const styleNameMap = new Map<string, string>();
+  await Promise.all(
+    [...uniqueStyleIds].map(async (id) => {
+      try {
+        const style = await figma.getStyleByIdAsync(id);
+        if (style) styleNameMap.set(id, style.name);
+      } catch {}
+    })
+  );
+
+  // Patch style names into infos
+  for (const info of infos) {
+    if (info.textStyleId) {
+      info.textStyleName = styleNameMap.get(info.textStyleId) ?? null;
+    }
+  }
+
+  return infos;
 }

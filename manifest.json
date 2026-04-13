@@ -5,6 +5,7 @@
   "main": "dist/main.js",
   "ui": "dist/ui.html",
   "capabilities": [],
+  "permissions": ["teamlibrary"],
   "enableProposedApi": false,
   "editorType": ["figma"]
 }

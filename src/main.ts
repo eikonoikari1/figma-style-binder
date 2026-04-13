@@ -1,23 +1,31 @@
 import type {
   MainToUI,
   UIToMain,
-  TextGroupBy,
+  TextNodeInfo,
   TextStyleInfo,
-  TextProperties,
   VariableCollectionInfo,
   VariableListItem,
   CornerBindConfig,
+  CornerRadiusNodeInfo,
 } from "./types";
-import { scanTextNodes } from "./lib/scanTextNodes";
-import { groupTextNodes } from "./lib/groupTextNodes";
-import { scanCornerRadius } from "./lib/scanCornerRadius";
-import { groupCornerRadius } from "./lib/groupCornerRadius";
+import { scanTextNodes, extractTextNodeInfo } from "./lib/scanTextNodes";
+import {
+  scanCornerRadius,
+  extractCornerRadiusInfo,
+  hasCornerRadius,
+  hasNonZeroRadius,
+  type NodeWithCorners,
+} from "./lib/scanCornerRadius";
 
 figma.showUI(__html__, { width: 320, height: 480, themeColors: true });
 figma.skipInvisibleInstanceChildren = true;
 
-let currentGroupBy: TextGroupBy = []; // empty = all fields
-let debounceTimer: number | null = null;
+// ── Persistent page index ────────────────────────────────────────────────────
+
+const textIndex = new Map<string, TextNodeInfo>();
+const cornerIndex = new Map<string, CornerRadiusNodeInfo>();
+let indexedPageId: string | null = null;
+let currentPageRef: PageNode | null = null;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -25,38 +33,258 @@ function post(msg: MainToUI) {
   figma.ui.postMessage(msg);
 }
 
-function getScanTargets(): readonly SceneNode[] {
+// ── Post current view (filtered by selection) ────────────────────────────────
+
+function postCurrentView() {
   const sel = figma.currentPage.selection;
-  if (sel.length > 0) return sel;
-  return figma.currentPage.children;
-}
 
-// ── Scanning ─────────────────────────────────────────────────────────────────
-
-async function runScan() {
-  const targets = getScanTargets();
-  if (targets.length === 0) {
-    post({ type: "NOTHING_TO_SCAN" });
+  if (sel.length === 0) {
+    // No selection — show entire page index
+    post({ type: "TEXT_SCAN_RESULT", nodeInfos: [...textIndex.values()] });
+    post({ type: "RADIUS_SCAN_RESULT", nodeInfos: [...cornerIndex.values()] });
     return;
   }
 
-  post({ type: "SCANNING" });
+  // Collect all descendant IDs from selection
+  const selectedIds = new Set<string>();
+  for (const node of sel) {
+    selectedIds.add(node.id);
+    if ("children" in node) {
+      // findAll walks all descendants and returns them
+      (node as ChildrenMixin).findAll((n) => {
+        selectedIds.add(n.id);
+        return false; // don't collect, just iterate
+      });
+    }
+  }
 
-  const [textInfos, radiusInfos] = await Promise.all([
-    scanTextNodes(targets),
-    scanCornerRadius(targets),
-  ]);
+  // Filter indices — instant Map value iteration + Set lookup
+  const textResults: TextNodeInfo[] = [];
+  for (const info of textIndex.values()) {
+    if (selectedIds.has(info.id)) textResults.push(info);
+  }
 
-  const textGroups = groupTextNodes(textInfos, currentGroupBy);
-  const radiusGroups = groupCornerRadius(radiusInfos);
+  const cornerResults: CornerRadiusNodeInfo[] = [];
+  for (const info of cornerIndex.values()) {
+    if (selectedIds.has(info.id)) cornerResults.push(info);
+  }
 
-  post({ type: "TEXT_SCAN_RESULT", groups: textGroups, nodeInfos: textInfos });
-  post({ type: "RADIUS_SCAN_RESULT", groups: radiusGroups });
+  post({ type: "TEXT_SCAN_RESULT", nodeInfos: textResults });
+  post({ type: "RADIUS_SCAN_RESULT", nodeInfos: cornerResults });
 }
 
-function debouncedScan() {
-  if (debounceTimer !== null) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => runScan(), 150) as unknown as number;
+// ── Build page index (initial full scan) ─────────────────────────────────────
+
+async function buildPageIndex() {
+  const pageId = figma.currentPage.id;
+  if (pageId === indexedPageId) {
+    // Already indexed — just post current view
+    postCurrentView();
+    return;
+  }
+
+  // Clean up old page listener
+  teardownPageListener();
+
+  post({ type: "SCANNING" });
+
+  textIndex.clear();
+  cornerIndex.clear();
+
+  // Full scan using page-level APIs (fastest)
+  const [textInfos, cornerInfos] = await Promise.all([
+    scanTextNodes(figma.currentPage.children),
+    scanCornerRadius(figma.currentPage.children),
+  ]);
+
+  for (const info of textInfos) textIndex.set(info.id, info);
+  for (const info of cornerInfos) cornerIndex.set(info.id, info);
+
+  indexedPageId = pageId;
+  currentPageRef = figma.currentPage;
+
+  // Register incremental listeners
+  setupPageListener();
+
+  console.log(
+    `[Style Binder] Page indexed: ${textIndex.size} text nodes, ${cornerIndex.size} corner nodes`
+  );
+
+  postCurrentView();
+}
+
+// ── Incremental nodechange handler ───────────────────────────────────────────
+
+const TEXT_PROPS = new Set([
+  "characters",
+  "fontSize",
+  "fontName",
+  "lineHeight",
+  "letterSpacing",
+  "textAlignHorizontal",
+  "textStyleId",
+  "name",
+  "textCase",
+  "textDecoration",
+]);
+
+const CORNER_PROPS = new Set([
+  "cornerRadius",
+  "topLeftRadius",
+  "topRightRadius",
+  "bottomLeftRadius",
+  "bottomRightRadius",
+  "name",
+]);
+
+function handleNodeChange(event: { nodeChanges: any[] }) {
+  let dirty = false;
+
+  for (const change of event.nodeChanges) {
+    const node = change.node;
+    const isRemoved = !node || node.removed;
+
+    if (change.type === "DELETE") {
+      // Node deleted — remove from indices
+      // For subtree deletes, Figma only fires for the top parent.
+      // Children are gone too — we need to clean stale entries.
+      if (textIndex.delete(change.id)) dirty = true;
+      if (cornerIndex.delete(change.id)) dirty = true;
+      // We can't walk children of a deleted node. Stale children
+      // get cleaned on next full postCurrentView filter.
+      continue;
+    }
+
+    if (isRemoved) continue;
+
+    if (change.type === "CREATE") {
+      // New node created — could be a subtree. Walk to find relevant nodes.
+      if (node.type === "TEXT") {
+        const info = extractTextNodeInfo(node as TextNode);
+        if (info) {
+          textIndex.set(info.id, info);
+          dirty = true;
+        }
+      }
+      if (hasCornerRadius(node) && hasNonZeroRadius(node as NodeWithCorners)) {
+        // Async — fire and forget, will post when done
+        extractCornerRadiusInfo(node as NodeWithCorners).then((info) => {
+          cornerIndex.set(info.id, info);
+          postCurrentView();
+        });
+      }
+      // Walk children of created subtree
+      if ("children" in node) {
+        const textChildren = (node as ChildrenMixin).findAll(
+          (n: SceneNode) => n.type === "TEXT"
+        ) as TextNode[];
+        for (const tn of textChildren) {
+          const info = extractTextNodeInfo(tn);
+          if (info) {
+            textIndex.set(info.id, info);
+            dirty = true;
+          }
+        }
+        const cornerChildren = (node as ChildrenMixin).findAll(
+          (n: SceneNode) => hasCornerRadius(n) && hasNonZeroRadius(n as NodeWithCorners)
+        ) as NodeWithCorners[];
+        if (cornerChildren.length > 0) {
+          Promise.all(cornerChildren.map(extractCornerRadiusInfo)).then(
+            (infos) => {
+              for (const info of infos) cornerIndex.set(info.id, info);
+              postCurrentView();
+            }
+          );
+        }
+      }
+      continue;
+    }
+
+    if (change.type === "PROPERTY_CHANGE") {
+      const props: string[] = change.properties || [];
+
+      // Check if any text-relevant properties changed
+      if (node.type === "TEXT" && props.some((p: string) => TEXT_PROPS.has(p))) {
+        const info = extractTextNodeInfo(node as TextNode);
+        if (info) {
+          textIndex.set(info.id, info);
+          dirty = true;
+        } else {
+          // Node no longer qualifies (e.g. emptied characters)
+          if (textIndex.delete(change.id)) dirty = true;
+        }
+      }
+
+      // Check if any corner-relevant properties changed
+      if (
+        hasCornerRadius(node) &&
+        props.some((p: string) => CORNER_PROPS.has(p))
+      ) {
+        if (hasNonZeroRadius(node as NodeWithCorners)) {
+          extractCornerRadiusInfo(node as NodeWithCorners).then((info) => {
+            cornerIndex.set(info.id, info);
+            postCurrentView();
+          });
+        } else {
+          if (cornerIndex.delete(change.id)) dirty = true;
+        }
+      }
+    }
+  }
+
+  if (dirty) postCurrentView();
+}
+
+// ── Style change handler ─────────────────────────────────────────────────────
+// When a style's properties change, nodes using it aren't reported as changed.
+// We need to find and re-evaluate affected nodes.
+
+function handleStyleChange(event: { styleChanges: any[] }) {
+  const changedStyleIds = new Set<string>();
+  for (const change of event.styleChanges) {
+    if (change.type === "PROPERTY_CHANGE" || change.type === "DELETE") {
+      changedStyleIds.add(change.id);
+    }
+  }
+
+  if (changedStyleIds.size === 0) return;
+
+  // Find text nodes referencing changed styles and re-extract
+  let dirty = false;
+  for (const [id, info] of textIndex) {
+    if (info.textStyleId && changedStyleIds.has(info.textStyleId)) {
+      // Style changed — re-resolve style name
+      figma.getStyleByIdAsync(info.textStyleId).then((style) => {
+        if (style) {
+          info.textStyleName = style.name;
+        } else {
+          info.textStyleId = null;
+          info.textStyleName = null;
+          info.isBound = false;
+        }
+        postCurrentView();
+      });
+      dirty = true;
+    }
+  }
+
+  if (dirty) postCurrentView();
+}
+
+// ── Page listener management ─────────────────────────────────────────────────
+
+function setupPageListener() {
+  if (currentPageRef) {
+    currentPageRef.on("nodechange", handleNodeChange);
+  }
+  figma.on("stylechange", handleStyleChange as any);
+}
+
+function teardownPageListener() {
+  if (currentPageRef) {
+    currentPageRef.off("nodechange", handleNodeChange);
+  }
+  figma.off("stylechange", handleStyleChange as any);
 }
 
 // ── Text styles fetching ─────────────────────────────────────────────────────
@@ -74,10 +302,13 @@ function formatLetterSpacing(ls: LetterSpacing): string {
 
 async function fetchTextStyles() {
   const styles: TextStyleInfo[] = [];
+  const seenIds = new Set<string>();
 
   try {
     const localStyles = await figma.getLocalTextStylesAsync();
     for (const s of localStyles) {
+      if (seenIds.has(s.id)) continue;
+      seenIds.add(s.id);
       styles.push({
         id: s.id,
         name: s.name,
@@ -93,32 +324,56 @@ async function fetchTextStyles() {
       });
     }
   } catch (e) {
-    console.error("Failed to fetch local text styles:", e);
+    console.error("[Style Binder] Failed to fetch local text styles:", e);
   }
 
   try {
     const libStyles =
       await figma.teamLibrary.getAvailableLibraryTextStylesAsync();
     for (const ls of libStyles) {
+      if (seenIds.has(ls.key)) continue;
+      seenIds.add(ls.key);
       styles.push({
         id: ls.key,
         name: ls.name,
         source: "library",
         properties: {
-          fontFamily: "",
-          fontStyle: "",
-          fontSize: 0,
-          lineHeight: "",
-          letterSpacing: "",
-          textAlign: "",
+          fontFamily: "", fontStyle: "", fontSize: 0,
+          lineHeight: "", letterSpacing: "", textAlign: "",
         },
       });
     }
   } catch (e) {
-    // teamLibrary may not be available in all contexts
-    console.log("Library styles not available:", e);
+    console.log("[Style Binder] Library styles not available:", e);
   }
 
+  // Discover styles from indexed nodes
+  for (const info of textIndex.values()) {
+    if (info.textStyleId && !seenIds.has(info.textStyleId)) {
+      seenIds.add(info.textStyleId);
+      try {
+        const style = await figma.getStyleByIdAsync(info.textStyleId);
+        if (style && style.type === "TEXT") {
+          const ts = style as TextStyle;
+          styles.push({
+            id: ts.id,
+            name: ts.name,
+            source: "local",
+            properties: {
+              fontFamily: ts.fontName.family,
+              fontStyle: ts.fontName.style,
+              fontSize: ts.fontSize,
+              lineHeight: formatLineHeight(ts.lineHeight),
+              letterSpacing: formatLetterSpacing(ts.letterSpacing),
+              textAlign: "LEFT",
+            },
+          });
+        }
+      } catch {}
+    }
+  }
+
+  console.log(`[Style Binder] Total text styles: ${styles.length}`);
   post({ type: "TEXT_STYLES_LIST", styles });
 }
 
@@ -128,40 +383,29 @@ async function fetchVariables() {
   const collections: VariableCollectionInfo[] = [];
 
   try {
-    // Get all local FLOAT variables directly (faster)
     const allFloatVars = await figma.variables.getLocalVariablesAsync("FLOAT");
     const localCollections = await figma.variables.getLocalVariableCollectionsAsync();
 
-    // Group variables by collection
     const colMap = new Map<string, { name: string; variables: VariableListItem[] }>();
     for (const col of localCollections) {
       colMap.set(col.id, { name: col.name, variables: [] });
     }
-
     for (const v of allFloatVars) {
       const col = colMap.get(v.variableCollectionId);
       if (col) {
         col.variables.push({
-          id: v.id,
-          name: v.name,
-          collectionId: v.variableCollectionId,
-          collectionName: col.name,
+          id: v.id, name: v.name,
+          collectionId: v.variableCollectionId, collectionName: col.name,
         });
       }
     }
-
     for (const [id, col] of colMap) {
       if (col.variables.length > 0) {
-        collections.push({
-          id,
-          name: col.name,
-          source: "local",
-          variables: col.variables,
-        });
+        collections.push({ id, name: col.name, source: "local", variables: col.variables });
       }
     }
   } catch (e) {
-    console.error("Failed to fetch local variables:", e);
+    console.error("[Style Binder] Failed to fetch local variables:", e);
   }
 
   try {
@@ -174,26 +418,22 @@ async function fetchVariables() {
       for (const lv of libVars) {
         if (lv.resolvedType === "FLOAT") {
           variables.push({
-            id: lv.key,
-            name: lv.name,
-            collectionId: lc.key,
-            collectionName: lc.name,
+            id: lv.key, name: lv.name,
+            collectionId: lc.key, collectionName: lc.name,
           });
         }
       }
       if (variables.length > 0) {
-        collections.push({
-          id: lc.key,
-          name: lc.name,
-          source: "library",
-          variables,
-        });
+        collections.push({ id: lc.key, name: lc.name, source: "library", variables });
       }
     }
   } catch (e) {
-    console.log("Library variables not available:", e);
+    console.log("[Style Binder] Library variables not available:", e);
   }
 
+  console.log(
+    `[Style Binder] Total variables: ${collections.reduce((s, c) => s + c.variables.length, 0)}`
+  );
   post({ type: "VARIABLES_LIST", collections });
 }
 
@@ -203,16 +443,24 @@ async function bindTextStyle(nodeIds: string[], styleId: string) {
   let count = 0;
 
   let resolvedStyleId = styleId;
-  // Library styles use key format (no colon), local styles have colon-separated IDs
   if (!styleId.includes(":")) {
     try {
       const imported = await figma.importStyleByKeyAsync(styleId);
       resolvedStyleId = imported.id;
-    } catch (e) {
-      post({ type: "BIND_ERROR", message: `Failed to import library style` });
+    } catch {
+      post({ type: "BIND_ERROR", message: "Failed to import library style" });
       return;
     }
   }
+
+  let targetFont: FontName | null = null;
+  try {
+    const style = await figma.getStyleByIdAsync(resolvedStyleId);
+    if (style && style.type === "TEXT") {
+      targetFont = (style as TextStyle).fontName;
+      await figma.loadFontAsync(targetFont);
+    }
+  } catch {}
 
   for (const id of nodeIds) {
     const node = await figma.getNodeByIdAsync(id);
@@ -224,85 +472,66 @@ async function bindTextStyle(nodeIds: string[], styleId: string) {
       if (fontName === figma.mixed) {
         const len = textNode.characters.length;
         for (let i = 0; i < len; i++) {
-          const f = textNode.getRangeFontName(i, i + 1) as FontName;
-          await figma.loadFontAsync(f);
+          await figma.loadFontAsync(textNode.getRangeFontName(i, i + 1) as FontName);
         }
       } else {
         await figma.loadFontAsync(fontName);
       }
 
-      const style = await figma.getStyleByIdAsync(resolvedStyleId);
-      if (style && style.type === "TEXT") {
-        await figma.loadFontAsync((style as TextStyle).fontName);
-      }
-
       await textNode.setTextStyleIdAsync(resolvedStyleId);
       count++;
+
+      // Update index directly (nodechange won't fire for our own writes reliably)
+      const info = extractTextNodeInfo(textNode);
+      if (info) {
+        // Resolve style name
+        const style = await figma.getStyleByIdAsync(resolvedStyleId);
+        if (style) info.textStyleName = style.name;
+        textIndex.set(info.id, info);
+      }
     } catch (e) {
-      console.error("Failed to bind text style to node:", id, e);
+      console.error("[Style Binder] Failed to bind style to node:", id, e);
     }
   }
 
   post({ type: "BIND_COMPLETE", tab: "text", count });
-  runScan();
+  postCurrentView();
 }
 
 // ── Bind corner radius ───────────────────────────────────────────────────────
 
-async function resolveVariableForBinding(
-  varIdOrKey: string
-): Promise<Variable | null> {
+async function resolveVariableForBinding(varIdOrKey: string): Promise<Variable | null> {
   try {
     const v = await figma.variables.getVariableByIdAsync(varIdOrKey);
     if (v) return v;
   } catch {}
-
   try {
-    const imported = await figma.variables.importVariableByKeyAsync(varIdOrKey);
-    return imported;
+    return await figma.variables.importVariableByKeyAsync(varIdOrKey);
   } catch {}
-
   return null;
 }
 
-function resolveCornerBindings(config: CornerBindConfig): {
-  tl?: string;
-  tr?: string;
-  bl?: string;
-  br?: string;
-} {
+function resolveCornerBindings(config: CornerBindConfig) {
   if (config.mode === "all" && config.all) {
     return { tl: config.all, tr: config.all, bl: config.all, br: config.all };
   }
   if (config.mode === "axis") {
-    return {
-      tl: config.tb,
-      tr: config.tb,
-      bl: config.lr,
-      br: config.lr,
-    };
+    return { tl: config.tb, tr: config.tb, bl: config.lr, br: config.lr };
   }
-  return {
-    tl: config.tl,
-    tr: config.tr,
-    bl: config.bl,
-    br: config.br,
-  };
+  return { tl: config.tl, tr: config.tr, bl: config.bl, br: config.br };
 }
 
-async function bindCornerRadius(
-  nodeIds: string[],
-  config: CornerBindConfig
-) {
+async function bindCornerRadius(nodeIds: string[], config: CornerBindConfig) {
   const corners = resolveCornerBindings(config);
   let count = 0;
 
   const varCache = new Map<string, Variable | null>();
-  for (const vId of [corners.tl, corners.tr, corners.bl, corners.br]) {
-    if (vId && !varCache.has(vId)) {
-      varCache.set(vId, await resolveVariableForBinding(vId));
-    }
-  }
+  const uniqueIds = new Set(
+    [corners.tl, corners.tr, corners.bl, corners.br].filter(Boolean) as string[]
+  );
+  await Promise.all(
+    [...uniqueIds].map(async (id) => varCache.set(id, await resolveVariableForBinding(id)))
+  );
 
   const fields = [
     { field: "topLeftRadius" as const, varId: corners.tl },
@@ -319,22 +548,23 @@ async function bindCornerRadius(
       for (const { field, varId } of fields) {
         if (varId) {
           const variable = varCache.get(varId);
-          if (variable) {
-            (node as SceneNode & { setBoundVariable: Function }).setBoundVariable(
-              field,
-              variable
-            );
-          }
+          if (variable) (node as any).setBoundVariable(field, variable);
         }
       }
       count++;
+
+      // Update index directly
+      if (hasCornerRadius(node as SceneNode)) {
+        const info = await extractCornerRadiusInfo(node as NodeWithCorners);
+        cornerIndex.set(info.id, info);
+      }
     } catch (e) {
-      console.error("Failed to bind corner radius to node:", id, e);
+      console.error("[Style Binder] Failed to bind corner radius:", id, e);
     }
   }
 
   post({ type: "BIND_COMPLETE", tab: "radius", count });
-  runScan();
+  postCurrentView();
 }
 
 // ── Message handler ──────────────────────────────────────────────────────────
@@ -342,19 +572,8 @@ async function bindCornerRadius(
 figma.ui.onmessage = async (msg: UIToMain) => {
   switch (msg.type) {
     case "READY":
-      // Fetch styles and variables first, then scan
       await Promise.all([fetchTextStyles(), fetchVariables()]);
-      await runScan();
-      break;
-
-    case "SCAN":
-      currentGroupBy = msg.groupBy;
-      await runScan();
-      break;
-
-    case "SET_TEXT_GROUP_BY":
-      currentGroupBy = msg.groupBy;
-      await runScan();
+      await buildPageIndex();
       break;
 
     case "BIND_TEXT_STYLE":
@@ -388,7 +607,14 @@ figma.ui.onmessage = async (msg: UIToMain) => {
   }
 };
 
-// ── Selection / page change listeners ────────────────────────────────────────
+// ── Selection change — instant filter from index ─────────────────────────────
 
-figma.on("selectionchange", debouncedScan);
-figma.on("currentpagechange", debouncedScan);
+figma.on("selectionchange", () => {
+  // No debounce needed — postCurrentView is just Map filtering
+  postCurrentView();
+});
+
+figma.on("currentpagechange", () => {
+  indexedPageId = null; // force rebuild
+  buildPageIndex();
+});

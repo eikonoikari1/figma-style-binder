@@ -1,15 +1,16 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import type {
   MainToUI,
   UIToMain,
-  TextGroup,
   TextNodeInfo,
   TextGroupBy,
   TextStyleInfo,
-  CornerRadiusGroup,
+  CornerRadiusNodeInfo,
   VariableCollectionInfo,
   CornerBindConfig,
 } from "./types";
+import { groupTextNodes } from "./lib/groupTextNodes";
+import { groupCornerRadius } from "./lib/groupCornerRadius";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "./components/ui/tabs";
 import { TextTab } from "./components/TextTab";
 import { RadiusTab } from "./components/RadiusTab";
@@ -20,19 +21,28 @@ function sendToMain(msg: UIToMain) {
 
 export function App() {
   const [scanning, setScanning] = useState(true);
-  const [textGroups, setTextGroups] = useState<TextGroup[]>([]);
   const [textInfos, setTextInfos] = useState<TextNodeInfo[]>([]);
-  const [radiusGroups, setRadiusGroups] = useState<CornerRadiusGroup[]>([]);
+  const [radiusInfos, setRadiusInfos] = useState<CornerRadiusNodeInfo[]>([]);
   const [textStyles, setTextStyles] = useState<TextStyleInfo[]>([]);
   const [variableCollections, setVariableCollections] = useState<
     VariableCollectionInfo[]
   >([]);
-  const [groupBy, setGroupBy] = useState<TextGroupBy>([]); // empty = all
+  const [groupBy, setGroupBy] = useState<TextGroupBy>([]);
   const [bindResult, setBindResult] = useState<{
     tab: "text" | "radius";
     count: number;
   } | null>(null);
   const [empty, setEmpty] = useState(false);
+
+  // Grouping happens in UI thread — instant on groupBy change
+  const textGroups = useMemo(
+    () => groupTextNodes(textInfos, groupBy),
+    [textInfos, groupBy]
+  );
+  const radiusGroups = useMemo(
+    () => groupCornerRadius(radiusInfos),
+    [radiusInfos]
+  );
 
   useEffect(() => {
     const handler = (event: MessageEvent) => {
@@ -45,12 +55,11 @@ export function App() {
           setEmpty(false);
           break;
         case "TEXT_SCAN_RESULT":
-          setTextGroups(msg.groups);
           setTextInfos(msg.nodeInfos);
           setScanning(false);
           break;
         case "RADIUS_SCAN_RESULT":
-          setRadiusGroups(msg.groups);
+          setRadiusInfos(msg.nodeInfos);
           setScanning(false);
           break;
         case "TEXT_STYLES_LIST":
@@ -68,9 +77,8 @@ export function App() {
         case "NOTHING_TO_SCAN":
           setScanning(false);
           setEmpty(true);
-          setTextGroups([]);
           setTextInfos([]);
-          setRadiusGroups([]);
+          setRadiusInfos([]);
           break;
       }
     };
@@ -81,8 +89,7 @@ export function App() {
   }, []);
 
   const handleGroupByChange = useCallback((gb: TextGroupBy) => {
-    setGroupBy(gb);
-    sendToMain({ type: "SET_TEXT_GROUP_BY", groupBy: gb });
+    setGroupBy(gb); // No message to main thread — grouping is instant in UI
   }, []);
 
   const handleBindTextStyle = useCallback(
